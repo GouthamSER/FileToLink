@@ -15,7 +15,7 @@ from lib.server.exceptions import FIleNotFound
 from pyrogram.file_id import FileId, FileType, ThumbnailSource
 
 
-# Tuned for 22–23 Telegram clients.
+# Tuned for ~10 Telegram clients (main bot + MULTI_TOKEN bots).
 # Telegram GetFile uses 1 MiB chunks.
 CHUNK_SIZE = 1024 * 1024
 
@@ -40,13 +40,14 @@ MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 8)
 
 # HARD RAM CAP: max simultaneous HTTP streams on the whole dyno.
 # Worst-case RAM ~= MAX_ACTIVE_STREAMS * (CONCURRENT_FETCHES + PREFETCH_SIZE + 1) MiB.
-# Default 12 * 6 = ~72 MiB. Heroku eco = 512 MB, so this leaves room for Python+Pyrogram.
-MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 12)
+# Default 24 * 6 = ~144 MiB. Heroku eco = 512 MB, so this leaves room for Python+Pyrogram.
+# 24 slots over ~10 clients = ~2-3 live streams per client; load is spread to the least-busy client.
+MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 24)
 _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 
-# Max simultaneous streams per user IP. Stops one FDM user (16 connections)
-# from taking every slot. Others still get served.
-MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 6)
+# Max simultaneous streams per user IP. aria2/FDM open 8-16 connections per file;
+# 16 lets one leech task run while 24 total slots keep room for other users.
+MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 16)
 _IP_STREAMS: Dict[str, int] = {}
 
 # Per-request timeout. Session.send default is 15s -> false timeouts on slow
