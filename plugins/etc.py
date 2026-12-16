@@ -37,6 +37,47 @@ def humanbytes(size):
         n += 1
     return f"{size:.2f} {units[n]}"
 
+
+def _read_int(path):
+    try:
+        with open(path) as f:
+            v = f.read().strip()
+        return None if v == "max" else int(v)
+    except Exception:
+        return None
+
+
+def get_mem_info():
+    """Dyno-aware memory. psutil.virtual_memory()/swap_memory() report the
+    HOST (Heroku shows ~tens of GB), never the dyno quota -> misleading and
+    swap never looks used. Read the container cgroup (v2, then v1) instead."""
+    limit = _read_int("/sys/fs/cgroup/memory.max") or _read_int("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    used = _read_int("/sys/fs/cgroup/memory.current") or _read_int("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    swap = _read_int("/sys/fs/cgroup/memory.swap.current")
+    if swap is None:
+        swap = _read_int("/sys/fs/cgroup/memory/memory.memsw.usage_in_bytes")
+        if swap is not None and used is not None:
+            swap = max(0, swap - used)
+    # sane limit only (v1 reports ~2^63 when unlimited)
+    host = psutil.virtual_memory()
+    if not limit or limit > host.total:
+        limit = host.total
+    if used is None:
+        used = host.used
+    rss = psutil.Process().memory_info().rss
+    return {"limit": limit, "used": used, "rss": rss, "swap": swap}
+
+
+def mem_lines():
+    m = get_mem_info()
+    pct = m["used"] * 100 / m["limit"] if m["limit"] else 0
+    swap = humanbytes(m["swap"]) if m["swap"] is not None else "N/A"
+    return (
+        f"🧠 <b>RAM (dyno):</b> <code>{humanbytes(m['used'])} / {humanbytes(m['limit'])}</code> (<code>{pct:.1f}%</code>)\n"
+        f"🤖 <b>Bot RSS:</b> <code>{humanbytes(m['rss'])}</code>\n"
+        f"💱 <b>Swap used:</b> <code>{swap}</code>\n\n"
+    )
+
 @Client.on_message(filters.command("stats") & filters.private)
 async def stats(client: Client, message: Message):
     # Allow only admins
@@ -89,9 +130,8 @@ async def stats(client: Client, message: Message):
             f"⚙️ <b>CPU Usage:</b> <code>{cpu_percent}%</code>\n"
             f"🔢 <b>CPU Cores:</b> <code>{cpu_cores if cpu_cores else 'N/A'}</code>\n"
             f"⚡ <b>CPU Frequency:</b> <code>{cpu_freq_ghz}</code>\n\n"
-            f"🧠 <b>RAM Usage:</b> <code>{ram_used} / {ram_total}</code> (<code>{ram_percent}%</code>)\n"
-            f"💚 <b>RAM Free:</b> <code>{ram_free}</code>\n\n"
-            f"💾 <b>Disk Usage:</b> <code>{used_disk} / {total_disk}</code> (<code>{disk_percent}%</code>)\n"
+            + mem_lines() +
+                        f"💾 <b>Disk Usage:</b> <code>{used_disk} / {total_disk}</code> (<code>{disk_percent}%</code>)\n"
             f"📁 <b>Disk Free:</b> <code>{free_disk}</code>\n\n"
             f"📤 <b>Upload:</b> <code>{humanbytes(net_io_counters.bytes_sent)}</code>\n"
             f"📥 <b>Download:</b> <code>{humanbytes(net_io_counters.bytes_recv)}</code>\n\n"
@@ -153,9 +193,8 @@ async def stats_callback(client: Client, callback_query):
                 f"⚙️ <b>CPU Usage:</b> <code>{cpu_percent}%</code>\n"
                 f"🔢 <b>CPU Cores:</b> <code>{cpu_cores if cpu_cores else 'N/A'}</code>\n"
                 f"⚡ <b>CPU Frequency:</b> <code>{cpu_freq_ghz}</code>\n\n"
-                f"🧠 <b>RAM Usage:</b> <code>{ram_used} / {ram_total}</code> (<code>{ram_percent}%</code>)\n"
-                f"💚 <b>RAM Free:</b> <code>{ram_free}</code>\n\n"
-                f"💾 <b>Disk Usage:</b> <code>{used_disk} / {total_disk}</code> (<code>{disk_percent}%</code>)\n"
+                + mem_lines() +
+                                f"💾 <b>Disk Usage:</b> <code>{used_disk} / {total_disk}</code> (<code>{disk_percent}%</code>)\n"
                 f"📁 <b>Disk Free:</b> <code>{free_disk}</code>\n\n"
                 f"📤 <b>Upload:</b> <code>{humanbytes(net_io_counters.bytes_sent)}</code>\n"
                 f"📥 <b>Download:</b> <code>{humanbytes(net_io_counters.bytes_recv)}</code>\n\n"

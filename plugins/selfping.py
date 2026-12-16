@@ -1,10 +1,10 @@
 import asyncio
 import aiohttp
-from info import URL
+from info import URL, PING_INTERVAL
 
 # Settings (not objects)
 TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
-RETRY_DELAY = 300
+RETRY_DELAY = max(60, PING_INTERVAL)
 MAX_DELAY = 3600
 
 async def self_ping_task():
@@ -40,6 +40,7 @@ async def self_ping_task():
                 print(f"✗ Timeout")
             except aiohttp.ClientError as e:
                 print(f"✗ Client error: {type(e).__name__}")
+                retry_delay = RETRY_DELAY
             except Exception as e:
                 print(f"✗ Error: {e}")
                 retry_delay = min(retry_delay * 1.5, MAX_DELAY)
