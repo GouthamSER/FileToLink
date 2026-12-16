@@ -33,7 +33,6 @@ from Script import script
 from plugins import web_server
 
 from lib.bot import File2Link, work_loads
-from lib.util.keepalive import ping_server
 from lib.bot.clients import initialize_clients, stop_clients
 from lib.util.custom_dl import cancel_all_producers
 from lib.util.set_commands import set_bot_commands
@@ -42,7 +41,10 @@ from lib.util.set_commands import set_bot_commands
 ppath = "plugins/*.py"
 files = glob.glob(ppath)
 
-RESTART_INTERVAL = 3 * 60 * 60  # 3 Hours
+try:
+    RESTART_INTERVAL = max(1, int(os.environ.get("RESTART_HOURS", "3"))) * 60 * 60
+except ValueError:
+    RESTART_INTERVAL = 3 * 60 * 60  # default 3 hours (env: RESTART_HOURS)
 IDLE_POLL = 15  # sec; restart waits until no stream is active
 
 loop = asyncio.get_event_loop()
@@ -83,7 +85,7 @@ async def auto_restart():
     # Previously this called os.execv(), which replaces the process image
     # in place and completely SKIPS our SIGTERM shutdown handling below —
     # every multi-client MTProto connection got killed uncleanly instead
-    # of properly logged out, every 12h. Send our own SIGTERM instead: it
+    # of properly logged out, every restart. Send our own SIGTERM instead: it
     # runs through the exact same graceful shutdown path a platform
     # restart uses (stop_clients, cancel in-flight streams, close the
     # aiohttp server), then exits 0 — Heroku/Koyeb/Render's process
@@ -114,9 +116,6 @@ async def start():
 
     total_handlers = sum(len(h) for h in File2Link.dispatcher.groups.values())
     logging.info(f"Loaded {total_handlers} handler(s) across {len(File2Link.dispatcher.groups)} group(s)")
-
-    if ON_HEROKU:
-        asyncio.create_task(ping_server())
 
     # Save bot details
     me = await File2Link.get_me()
