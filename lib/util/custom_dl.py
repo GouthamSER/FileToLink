@@ -29,10 +29,10 @@ def _env_int(name: str, default: int) -> int:
 # Number of chunks fetched in parallel by ONE HTTP stream.
 # One Telegram connection is latency bound: more requests in flight = more
 # speed. Env tunable: STREAM_CONCURRENCY.
-CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 3)
+CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 6)
 
 # Number of chunks kept ready in the HTTP pipeline (memory = N MiB/stream).
-PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 2)
+PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 4)
 
 # Maximum simultaneous Telegram GetFile requests handled by ONE
 # Telegram client across ALL users/streams using that client.
@@ -40,14 +40,14 @@ MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 8)
 
 # HARD RAM CAP: max simultaneous HTTP streams on the whole dyno.
 # Worst-case RAM ~= MAX_ACTIVE_STREAMS * (CONCURRENT_FETCHES + PREFETCH_SIZE + 1) MiB.
-# Default 24 * 6 = ~144 MiB. Heroku eco = 512 MB, so this leaves room for Python+Pyrogram.
-# 24 slots over ~10 clients = ~2-3 live streams per client; load is spread to the least-busy client.
-MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 24)
+# Default 16 * 11 = ~176 MiB, leaving room on Heroku Basic (512 MB) when running
+# many multi-tokens (e.g. 28 clients + their media sessions).
+MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 16)
 _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 
-# Max simultaneous streams per user IP. aria2/FDM open 8-16 connections per file;
-# 16 lets one leech task run while 24 total slots keep room for other users.
-MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 16)
+# Max simultaneous streams per user IP. aria2/FDM open 8-12 connections per file;
+# 12 lets one leech task run fast while 16 total slots keep room for other users.
+MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 12)
 _IP_STREAMS: Dict[str, int] = {}
 
 # Per-request timeout. Session.send default is 15s -> false timeouts on slow
@@ -118,18 +118,27 @@ class ByteStreamer:
                 _FILE_LOCKS.pop((self.client, id), None)
 
     async def generate_file_properties(self, id: int) -> FileId:
-        file_id = await get_file_ids(self.client, LOG_CHANNEL, id)
+        file_id = None
+        try:
+            file_id = await get_file_ids(self.client, LOG_CHANNEL, id)
+        except (FIleNotFound, RPCError) as exc:
+            if self.client is multi_clients.get(0):
+                if isinstance(exc, FIleNotFound):
+                    raise
+                logging.warning("Main client failed reading message %s: %s", id, exc)
+            else:
+                logging.warning(
+                    "Client could not read message %s from LOG_CHANNEL (%s); "
+                    "retrying with main client.",
+                    id,
+                    exc,
+                )
 
         # Some multi-clients may not have access to LOG_CHANNEL.
         # Fall back to the main client before declaring the file missing.
         if not file_id and self.client is not multi_clients.get(0):
             main_client = multi_clients.get(0)
             if main_client:
-                logging.warning(
-                    "Client could not read message %s from LOG_CHANNEL; "
-                    "retrying with main client.",
-                    id,
-                )
                 file_id = await get_file_ids(main_client, LOG_CHANNEL, id)
 
         if not file_id:
@@ -277,20 +286,27 @@ class ByteStreamer:
             try:
                 buf = bytearray()
                 while len(buf) < expected:
+                    cur_offset = offset + len(buf)
+                    # Telegram requires GetFile limit to divide 1 MiB and not
+                    # cross a 1 MiB alignment boundary from cur_offset.
+                    max_aligned = chunk_size - (cur_offset % chunk_size)
+                    req_limit = chunk_size
+                    while req_limit > max_aligned and req_limit > 4096:
+                        req_limit //= 2
                     # Semaphore is PER TELEGRAM CLIENT, not per user.
                     async with semaphore:
                         result = await media_session.invoke(
                             raw.functions.upload.GetFile(
                                 location=state["location"],
-                                offset=offset + len(buf),
-                                limit=chunk_size,
+                                offset=cur_offset,
+                                limit=req_limit,
                             ),
                             timeout=FETCH_TIMEOUT,
                         )
                     data = result.bytes if isinstance(result, raw.types.upload.File) else b""
                     if not data:
                         raise ConnectionError(
-                            f"empty GetFile reply at offset {offset + len(buf)} "
+                            f"empty GetFile reply at offset {cur_offset} "
                             f"(have {len(buf)}/{expected})"
                         )
                     buf += data

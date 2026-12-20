@@ -6,7 +6,7 @@
 
 **High-Performance Telegram Cloud Streamer & Instant Direct Download Engine**
 
-[![Version](https://img.shields.io/badge/Version-v1.5.2-8B5CF6?style=for-the-badge&logo=git&logoColor=white)](#-changelog)
+[![Version](https://img.shields.io/badge/Version-v1.5.3-8B5CF6?style=for-the-badge&logo=git&logoColor=white)](#-changelog)
 [![Python Version](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
 [![Telegram Engine](https://img.shields.io/badge/Telegram-MTProto%20v2-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/wudixh15)
 [![Telegram Library](https://img.shields.io/badge/Library-wzgram%20%5Bfast%5D-F59E0B?style=for-the-badge&logo=python&logoColor=white)](https://pypi.org/project/wzgram/)
@@ -40,7 +40,7 @@ One liquid-glass player page for every video and audio file, powered by **Movi P
 - **Limits**: DTS / TrueHD audio is not decoded; HEVC / AV1 without hardware decode is CPU-heavy on weak phones. Use *Open in VLC* for 4K.
 
 ### 🚀 Direct Download Hub (`/{id}`)
-- **Gigabit Chunked Streaming**: Full HTTP/1.1 Range header support (`206 Partial Content`) for multi-threaded download accelerators (IDM, 1DM, ADM, FDM, aria2).
+- **Gigabit Chunked Streaming & Pause/Resume**: Full HTTP/1.1 Range support (`206 Partial Content`, `Accept-Ranges: bytes`), stable `ETag`, `If-Range` validation, and `Cache-Control: private, max-age=3600` for reliable pause/resume in browsers and download accelerators (IDM, 1DM, ADM, FDM, aria2).
 - **Format-Aware Visual Badging**: Custom format icons and colored badges for video, audio, archives (`.zip`, `.rar`, `.7z`), software, and documents.
 - **Native Web Share API**: One-click file sharing on mobile with clipboard copy fallback and custom toast feedback.
 - **Dynamic Connection Animation**: Visual download handshake indicator.
@@ -48,9 +48,9 @@ One liquid-glass player page for every video and audio file, powered by **Movi P
 ### 🛡️ Core Reliability & Bot Architecture
 - **Multi-Client Load Balancing**: Round-robin and active-workload client balancing across multiple bot tokens (`MULTI_TOKEN1..N`) for virtually unlimited concurrent throughput.
 - **Atomic Reservation Lock**: Zero-gap client selection prevents race conditions when download accelerators open 16–32 connections in parallel.
-- **Sliding-Window Chunk Prefetching**: Each stream keeps `CONCURRENT_FETCHES` Telegram requests always in flight, delivered strictly in order, so VLC/MX seeks and buffering stay smooth.
-- **Seek-Safe Streams**: Abandoned seeks are torn down instantly (no leaked load counters), `HEAD` probes cost zero Telegram traffic, and a stale file reference fails fast and self-heals.
-- **Stream Caps (anti-crash)**: `MAX_ACTIVE_STREAMS` (default 12) limits streams on the whole dyno and `MAX_STREAMS_PER_IP` (default 6) stops one download manager from taking every slot. Over the limit → `429` / `503` with `Retry-After`. `HEAD` probes are never counted.
+- **Sliding-Window Chunk Prefetching**: Each stream keeps `CONCURRENT_FETCHES` (default `6`) Telegram requests in flight with `PREFETCH_SIZE` (default `4`) buffered chunks, delivered strictly in order with 1 MiB-aligned top-ups on partial Telegram replies.
+- **Seek-Safe & Resilient Multi-Client Streams**: Abandoned seeks are torn down instantly (no leaked load counters), `HEAD` probes cost zero Telegram traffic, stale file references self-heal, and secondary `MULTI_TOKEN` clients automatically fall back to the main bot if they cannot read `LOG_CHANNEL`.
+- **Stream Caps (anti-crash)**: `MAX_ACTIVE_STREAMS` (default `16`) limits streams on the whole dyno and `MAX_STREAMS_PER_IP` (default `12`) stops one download manager from taking every slot. Over the limit → `429` / `503` with `Retry-After`. `HEAD` probes are never counted.
 - **Low-RAM Streaming**: zero-copy `memoryview` chunks, small per-stream buffers, `MALLOC_ARENA_MAX=2` and 4 Pyrogram workers keep a 512 MB Heroku dyno away from R14.
 - **Resilient Retry Mechanism**: Automatic backoff retries for transient Telegram RPC errors (`-503 Timeout`, `FloodWait`, socket drops).
 - **All Media Types Supported**: Documents, videos, audios, photos, voice notes, video notes, and stickers.
@@ -142,9 +142,9 @@ docker run -d -p 8080:8080 --env-file .env --name file2link_app file2link
 | `SHORTLINK_URL` | Optional | Shortener base site URL (e.g. `api.shareus.io`, `gplinks.com`). |
 | `SHORTLINK_API` | Optional | Shortener API key. |
 | `ISGD` | Optional | Enable free `is.gd` shortener (`True` / `False`). |
-| `MAX_ACTIVE_STREAMS` | Optional | Max simultaneous HTTP streams on the whole server (default `12`). Lower it if you see R14 memory errors. |
-| `MAX_STREAMS_PER_IP` | Optional | Max simultaneous streams per user IP (default `6`). |
-| `STREAM_CONCURRENCY` / `STREAM_PREFETCH` | Optional | Telegram chunks fetched in parallel / prefetched per stream (defaults `3` / `2`). |
+| `MAX_ACTIVE_STREAMS` | Optional | Max simultaneous HTTP streams on the whole server (default `16`). Lower it if you see R14 memory errors. |
+| `MAX_STREAMS_PER_IP` | Optional | Max simultaneous streams per user IP (default `12`). |
+| `STREAM_CONCURRENCY` / `STREAM_PREFETCH` | Optional | Telegram chunks fetched in parallel / prefetched per stream (defaults `6` / `4`). |
 | `CLIENT_MAX_FETCHES` | Optional | Max simultaneous Telegram fetches per bot client (default `8`). |
 | `MOVI_SRC` / `MOVI_SRI` | Optional | Movi Player script URL and its SRI hash. Defaults to the pinned v0.4.1 build. |
 | `AUTO_RESTART` | Optional | Periodic graceful restart trigger (default: `True`, 3-hour interval; set `False` to avoid cutting live streams). |
@@ -172,8 +172,8 @@ docker run -d -p 8080:8080 --env-file .env --name file2link_app file2link
 > **Scaling Formula**: Each additional `MULTI_TOKEN` handles roughly 3–5 concurrent high-bitrate video streams before Telegram triggers rate limiting.
 > `Tokens Needed ≈ Target Peak Concurrent Streams / 4`
 
-- **Memory Consumption**: Each MTProto client consumes roughly 25–35 MB RAM. On a 512 MB dyno/container, 4–6 clients plus the stream caps run comfortably.
-- **Maximum Download Speed**: For desktop downloads, recommend **IDM** with 16 connections. For mobile downloads, recommend **1DM** or **ADM**.
+- **Memory Consumption (Heroku Basic 512 MB)**: Each MTProto client + its DC media sessions uses ~15–30 MB RAM. Running many tokens (e.g. 20–28 `MULTI_TOKEN`s) leaves tighter headroom for stream buffers—keep `MAX_ACTIVE_STREAMS` at `12–16` or use `10–16` tokens if you see `R14` memory warnings.
+- **Maximum Download Speed**: Single-connection browser downloads now pull 6 chunks in parallel (`STREAM_CONCURRENCY=6`). For maximum speed, use **IDM** (12–16 connections) on desktop or **1DM** / **ADM** on mobile.
 - **Live Health Status**: Visit `GET /` or `GET /?json=true` on your deployment URL anytime to view live uptime, active workload counts, and client distribution.
 
 ---
@@ -217,10 +217,11 @@ FileToLink/
 
 ## 🧾 Changelog
 
-Current version code: **`v1.5.2`** (also exposed as `__version__` in `lib/__init__.py`).
+Current version code: **`v1.5.3`** (also exposed as `__version__` in `lib/__init__.py`).
 
 | Version | Changes |
 |---|---|
+| **v1.5.3** | ⚡ Higher download speed (`STREAM_CONCURRENCY=6`, `STREAM_PREFETCH=4`) tuned for Heroku Basic (`MAX_ACTIVE_STREAMS=16`, `MAX_STREAMS_PER_IP=12`) · 🔄 True Pause/Resume (`ETag`, `If-Range`, `Cache-Control: private, max-age=3600`) · 🛠️ Fixed `GetFile` partial-chunk `OFFSET_INVALID`, fixed `LOG_CHANNEL` fallback to main client, anchored `_parse_path` regex |
 | **v1.5.2** | ⏪ Back on **`wzgram[fast]`** (dzgram dropped) · no Cloudflare settings |
 | **v1.4.0** | 🎞️ **Movi Player v0.4.1** page: audio-track + subtitle switching, subtitle delay, resume, external-app launchers · liquid-glass UI · pinned CDN + SRI · old Plyr watch page removed (`/watch`, `/stream`, `/movi` all use Movi) |
 | **v1.3.1** | `HEAD` requests exempt from stream caps · per-IP default raised to 6 |

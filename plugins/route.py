@@ -90,7 +90,7 @@ def _parse_path(request: web.Request):
         m = _LEGACY_PATH.search(path)
         if m:
             return int(m.group(2)), m.group(1)
-    m = re.search(r"(\d+)(?:/.*)?", path)
+    m = re.match(r"^(\d+)(?:/.*)?$", path)
     if not m:
         raise web.HTTPBadRequest(text="Invalid file path")
     return int(m.group(1)), q_hash
@@ -242,7 +242,14 @@ async def media_streamer(
         if file_size <= 0:
             raise web.HTTPNotFound(text="Empty file")
 
+        etag = f'"{file_id.unique_id}"'
         range_header = request.headers.get("Range", "")
+        if_range = request.headers.get("If-Range", "").strip()
+        if range_header and if_range:
+            # If-Range may be a quoted/weak ETag; if it doesn't match, serve full 200.
+            clean_if_range = if_range[2:].strip() if if_range.startswith("W/") else if_range
+            if clean_if_range.strip('"') != file_id.unique_id:
+                range_header = ""
 
         try:
             from_bytes, until_bytes = _parse_range(
@@ -307,7 +314,8 @@ async def media_streamer(
             "Content-Length": str(req_length),
             "Content-Disposition": disposition,
             "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
+            "ETag": etag,
+            "Cache-Control": "private, max-age=3600",
         }
         if range_header:
             headers["Content-Range"] = f"bytes {from_bytes}-{until_bytes}/{file_size}"
