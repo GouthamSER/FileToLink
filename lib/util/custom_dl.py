@@ -29,25 +29,28 @@ def _env_int(name: str, default: int) -> int:
 # Number of chunks fetched in parallel by ONE HTTP stream.
 # One Telegram connection is latency bound: more requests in flight = more
 # speed. Env tunable: STREAM_CONCURRENCY.
-CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 3)
+CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 6)
 
 # Number of chunks kept ready in the HTTP pipeline (memory = N MiB/stream).
-PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 2)
+PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 3)
 
 # Maximum simultaneous Telegram GetFile requests handled by ONE
 # Telegram client across ALL users/streams using that client.
-MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 8)
+MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 12)
 
 # HARD RAM CAP: max simultaneous HTTP streams on the whole dyno.
 # Worst-case RAM ~= MAX_ACTIVE_STREAMS * (CONCURRENT_FETCHES + PREFETCH_SIZE + 1) MiB.
-# Default 16 * 11 = ~176 MiB, leaving room on Heroku Basic (512 MB) when running
-# many multi-tokens (e.g. 28 clients + their media sessions).
-MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 24)
+# Default 32 * 10 = ~320 MiB worst case (real use is far lower: most streams
+# are not full-pipeline at once). Lower STREAM_CONCURRENCY if Heroku shows R14.
+# Extra requests now WAIT in queue (SLOT_WAIT_TIMEOUT) instead of 503.
+MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 32)
 _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 
-# Max simultaneous streams per user IP. aria2/FDM open 8-12 connections per file;
-# 12 lets one leech task run fast while 16 total slots keep room for other users.
-MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 16)
+# Seconds a request waits for a free stream slot before "Server busy".
+SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 60)
+
+# Max simultaneous streams per user IP. aria2/FDM open 8-16 connections per file.
+MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 32)
 _IP_STREAMS: Dict[str, int] = {}
 
 # Per-request timeout. Session.send default is 15s -> false timeouts on slow
