@@ -46,6 +46,11 @@ MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 12)
 MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 32)
 _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 
+# Telegram clients used by ONE download stream (1 = old behaviour).
+# Chunks are spread round-robin over the least-loaded clients, each with its
+# own MTProto connection -> much faster single-file speed with many tokens.
+MAX_STREAM_CLIENTS = _env_int("STREAM_CLIENTS", 3)
+
 # Seconds a request waits for a free stream slot before "Server busy".
 SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 60)
 
@@ -103,24 +108,26 @@ class ByteStreamer:
         self.clean_timer = CACHE_CLEAN_INTERVAL
         self.client: Client = client
         self.cached_file_ids: Dict[int, FileId] = {}
+        # ids whose FileId came from the MAIN client (not valid for this client)
+        self.fallback_ids: set = set()
         asyncio.create_task(self.clean_cache())
 
-    async def get_file_properties(self, id: int) -> FileId:
+    async def get_file_properties(self, id: int, allow_fallback: bool = True) -> FileId:
         file_id = self.cached_file_ids.get(id)
-        if file_id is not None:
+        if file_id is not None and (allow_fallback or id not in self.fallback_ids):
             return file_id
 
         lock = _get_file_lock(self.client, id)
         async with lock:
             file_id = self.cached_file_ids.get(id)
-            if file_id is not None:
+            if file_id is not None and (allow_fallback or id not in self.fallback_ids):
                 return file_id
             try:
-                return await self.generate_file_properties(id)
+                return await self.generate_file_properties(id, allow_fallback)
             finally:
                 _FILE_LOCKS.pop((self.client, id), None)
 
-    async def generate_file_properties(self, id: int) -> FileId:
+    async def generate_file_properties(self, id: int, allow_fallback: bool = True) -> FileId:
         file_id = None
         try:
             file_id = await get_file_ids(self.client, LOG_CHANNEL, id)
@@ -139,14 +146,20 @@ class ByteStreamer:
 
         # Some multi-clients may not have access to LOG_CHANNEL.
         # Fall back to the main client before declaring the file missing.
-        if not file_id and self.client is not multi_clients.get(0):
+        used_fallback = False
+        if not file_id and allow_fallback and self.client is not multi_clients.get(0):
             main_client = multi_clients.get(0)
             if main_client:
                 file_id = await get_file_ids(main_client, LOG_CHANNEL, id)
+                used_fallback = True
 
         if not file_id:
             raise FIleNotFound
 
+        if used_fallback:
+            self.fallback_ids.add(id)
+        else:
+            self.fallback_ids.discard(id)
         self.cached_file_ids[id] = file_id
         return file_id
 
@@ -374,41 +387,103 @@ class ByteStreamer:
         """
         producer_task = None
         stop_event = asyncio.Event()
+        helper_reserved = []  # extra client indexes whose work_loads we hold
 
         try:
             media_session = await self.generate_media_session(self.client, file_id)
             state = {"location": await self.get_location(file_id)}
             file_size = getattr(file_id, "file_size", 0) or 0
 
+            primary = {
+                "streamer": self, "session": media_session, "state": state,
+                "index": index, "dead": False,
+            }
+            lanes = [primary]
+
+            # ---- multi-client lanes: spread chunks over several bots ----
+            if MAX_STREAM_CLIENTS > 1 and message_id is not None and part_count >= 4:
+                cands = sorted(
+                    (i for i in multi_clients if i != index),
+                    key=lambda i: work_loads.get(i, 0),
+                )[: MAX_STREAM_CLIENTS - 1]
+                for i in cands:  # reserve load (sync, no await in between)
+                    work_loads[i] = work_loads.get(i, 0) + 1
+                    helper_reserved.append(i)
+
+                async def make_lane(i):
+                    st = get_streamer(multi_clients[i])
+                    # strict: a FileId from another bot is NOT valid here
+                    fid = await st.get_file_properties(message_id, allow_fallback=False)
+                    if fid.unique_id != file_id.unique_id:
+                        raise ValueError("file mismatch")
+                    sess = await st.generate_media_session(st.client, fid)
+                    return {
+                        "streamer": st, "session": sess,
+                        "state": {"location": await self.get_location(fid)},
+                        "index": i, "dead": False,
+                    }
+
+                results = await asyncio.gather(
+                    *[make_lane(i) for i in cands], return_exceptions=True
+                )
+                for i, res in zip(cands, results):
+                    if isinstance(res, dict):
+                        lanes.append(res)
+                    else:
+                        logging.debug("Helper client %s skipped: %r", i, res)
+                        helper_reserved.remove(i)
+                        if work_loads.get(i, 0) > 0:
+                            work_loads[i] -= 1
+
             offsets = [
                 offset + i * chunk_size
                 for i in range(part_count)
             ]
 
+            # Keep each lane busy: per-lane window, at least CONCURRENT_FETCHES total.
+            window = max(CONCURRENT_FETCHES, 2 * len(lanes))
+
             queue = asyncio.Queue(maxsize=PREFETCH_SIZE)
             sentinel = object()
 
+            async def fetch(n, off):
+                live = [l for l in lanes if not l["dead"]]
+                lane = live[n % len(live)] if live else primary
+                if lane is not primary:
+                    try:
+                        return await lane["streamer"]._fetch_chunk(
+                            lane["session"], lane["state"], off, chunk_size,
+                            lane["index"], file_size, message_id, retries=2,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        lane["dead"] = True
+                        logging.warning(
+                            "Helper client %s dropped mid-stream: %r", lane["index"], exc
+                        )
+                return await self._fetch_chunk(
+                    primary["session"], primary["state"], off, chunk_size,
+                    index, file_size, message_id,
+                )
+
             async def producer():
-                # Sliding window: always keep CONCURRENT_FETCHES requests in
-                # flight, deliver strictly in order.
+                # Sliding window: always keep `window` requests in flight
+                # (spread over all lanes), deliver strictly in order.
                 pending = deque()
                 offs = iter(offsets)
+                counter = [0]
 
                 def launch():
                     off = next(offs, None)
                     if off is None:
                         return
-                    pending.append(
-                        asyncio.ensure_future(
-                            self._fetch_chunk(
-                                media_session, state, off, chunk_size,
-                                index, file_size, message_id,
-                            )
-                        )
-                    )
+                    n = counter[0]
+                    counter[0] += 1
+                    pending.append(asyncio.ensure_future(fetch(n, off)))
 
                 try:
-                    for _ in range(CONCURRENT_FETCHES):
+                    for _ in range(window):
                         launch()
 
                     while pending and not stop_event.is_set():
@@ -494,6 +569,10 @@ class ByteStreamer:
             # so a slow producer teardown can't leak the counter.
             if index in work_loads and work_loads[index] > 0:
                 work_loads[index] -= 1
+            for hi in helper_reserved:
+                if work_loads.get(hi, 0) > 0:
+                    work_loads[hi] -= 1
+            helper_reserved.clear()
 
             if producer_task is not None and not producer_task.done():
                 producer_task.cancel()
@@ -506,6 +585,18 @@ class ByteStreamer:
         while True:
             await asyncio.sleep(self.clean_timer)
             self.cached_file_ids.clear()
+
+
+_STREAMERS: Dict[object, ByteStreamer] = {}
+
+
+def get_streamer(client: Client) -> ByteStreamer:
+    """One shared ByteStreamer per Telegram client (cached file ids, sessions)."""
+    st = _STREAMERS.get(client)
+    if st is None:
+        st = ByteStreamer(client)
+        _STREAMERS[client] = st
+    return st
 
 
 async def cancel_all_producers() -> None:
