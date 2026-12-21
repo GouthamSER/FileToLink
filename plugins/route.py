@@ -13,7 +13,7 @@ from aiohttp.http_exceptions import BadStatusLine
 from lib.bot import File2Link, multi_clients, work_loads
 from lib.server.exceptions import FIleNotFound, InvalidHash
 from lib import StartTime, __version__
-from lib.util.custom_dl import ByteStreamer, CHUNK_SIZE, _STREAM_SLOTS, _IP_STREAMS, MAX_STREAMS_PER_IP, SLOT_WAIT_TIMEOUT
+from lib.util.custom_dl import ByteStreamer, CHUNK_SIZE, _STREAM_SLOTS, _IP_STREAMS, MAX_STREAMS_PER_IP, SLOT_WAIT_TIMEOUT, get_streamer
 from lib.util.time_format import get_readable_time
 from lib.util.render_template import render_page, render_home_page
 from plugins.error_detection import detect_error
@@ -229,11 +229,7 @@ async def media_streamer(
     faster_client = multi_clients[index]
 
     try:
-        if faster_client in class_cache:
-            tg_connect = class_cache[faster_client]
-        else:
-            tg_connect = ByteStreamer(faster_client)
-            class_cache[faster_client] = tg_connect
+        tg_connect = get_streamer(faster_client)
 
         file_id = await tg_connect.get_file_properties(message_id)
 
