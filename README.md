@@ -217,10 +217,11 @@ FileToLink/
 
 ## 🧾 Changelog
 
-Current version code: **`v1.5.3`** (also exposed as `__version__` in `lib/__init__.py`).
+Current version code: **`v1.6.0`** (also exposed as `__version__` in `lib/__init__.py`).
 
 | Version | Changes |
 |---|---|
+| **v1.6.0** | 🚀 Multi-client chunk spreading: one download uses up to `STREAM_CLIENTS` (default 3) Telegram bots in parallel · ⏳ No more instant "Server busy": requests queue up to `SLOT_WAIT_TIMEOUT` (60s) for a free slot · ⚡ New defaults `STREAM_CONCURRENCY=6`, `STREAM_PREFETCH=3`, `CLIENT_MAX_FETCHES=12`, `MAX_ACTIVE_STREAMS=32`, `MAX_STREAMS_PER_IP=32` |
 | **v1.5.3** | ⚡ Higher download speed (`STREAM_CONCURRENCY=6`, `STREAM_PREFETCH=4`) tuned for Heroku Basic (`MAX_ACTIVE_STREAMS=16`, `MAX_STREAMS_PER_IP=12`) · 🔄 True Pause/Resume (`ETag`, `If-Range`, `Cache-Control: private, max-age=3600`) · 🛠️ Fixed `GetFile` partial-chunk `OFFSET_INVALID`, fixed `LOG_CHANNEL` fallback to main client, anchored `_parse_path` regex |
 | **v1.5.2** | ⏪ Back on **`wzgram[fast]`** (dzgram dropped) · no Cloudflare settings |
 | **v1.4.0** | 🎞️ **Movi Player v0.4.1** page: audio-track + subtitle switching, subtitle delay, resume, external-app launchers · liquid-glass UI · pinned CDN + SRI · old Plyr watch page removed (`/watch`, `/stream`, `/movi` all use Movi) |
