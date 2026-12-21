@@ -119,19 +119,11 @@ def get_name(media_msg: Message) -> str:
     has_explicit_ext = False
 
     if caption and isinstance(caption, str):
-        # 1. Clean markdown links: [text](url) -> [text]
-        cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'[\1]', caption)
-        # 2. Clean HTML links and other tags
-        cleaned = re.sub(r'<a\s+[^>]*>(.*?)</a>', r'\1', cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r'<[^>]+>', '', cleaned)
-
-        # 3. Take the first non-empty line
-        lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        # Keep the caption EXACTLY as written (no tag/link/prefix stripping).
+        # Only the first non-empty line is used: a file name can't hold newlines.
+        lines = [line.strip() for line in caption.splitlines() if line.strip()]
         if lines:
             first_line = lines[0].replace('\t', ' ')
-            # Strip bot prefixes like "File Name : ", "▶️ File Name : ", "•• File Name : "
-            prefix_pattern = r'^(?:[▶️\u25b6\ufe0f••\s📂🎬-]*)(?:File\s*Name|Filename|Title|Name)\s*:\s*'
-            first_line = re.sub(prefix_pattern, '', first_line, flags=re.IGNORECASE).strip()
 
             _, cand_ext = os.path.splitext(first_line)
             if is_valid_ext(cand_ext):
