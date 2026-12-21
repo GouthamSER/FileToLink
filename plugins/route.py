@@ -13,7 +13,7 @@ from aiohttp.http_exceptions import BadStatusLine
 from lib.bot import File2Link, multi_clients, work_loads
 from lib.server.exceptions import FIleNotFound, InvalidHash
 from lib import StartTime, __version__
-from lib.util.custom_dl import ByteStreamer, CHUNK_SIZE, _STREAM_SLOTS, _IP_STREAMS, MAX_STREAMS_PER_IP
+from lib.util.custom_dl import ByteStreamer, CHUNK_SIZE, _STREAM_SLOTS, _IP_STREAMS, MAX_STREAMS_PER_IP, SLOT_WAIT_TIMEOUT
 from lib.util.time_format import get_readable_time
 from lib.util.render_template import render_page, render_home_page
 from plugins.error_detection import detect_error
@@ -208,14 +208,17 @@ async def media_streamer(
             headers={"Retry-After": "2"},
         )
 
-    # RAM guard: too many parallel streams -> R14. Tell client to retry.
-    if not is_head and _STREAM_SLOTS.locked():
-        raise web.HTTPServiceUnavailable(
-            text="Server busy, retry shortly",
-            headers={"Retry-After": "2"},
-        )
+    # RAM guard: too many parallel streams -> R14. Do NOT reject instantly
+    # (old behaviour = "Server busy" 503 in FDM/aria2). Queue and wait for a
+    # slot; only give up after SLOT_WAIT_TIMEOUT seconds.
     if not is_head:
-        await _STREAM_SLOTS.acquire()
+        try:
+            await asyncio.wait_for(_STREAM_SLOTS.acquire(), timeout=SLOT_WAIT_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise web.HTTPServiceUnavailable(
+                text="Server busy, retry shortly",
+                headers={"Retry-After": "2"},
+            )
         _IP_STREAMS[ip] = _IP_STREAMS.get(ip, 0) + 1
 
     # Atomic pick + reservation: no await between these operations.
