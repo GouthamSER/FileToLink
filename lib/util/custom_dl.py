@@ -29,33 +29,33 @@ def _env_int(name: str, default: int) -> int:
 # Number of chunks fetched in parallel by ONE HTTP stream.
 # One Telegram connection is latency bound: more requests in flight = more
 # speed. Env tunable: STREAM_CONCURRENCY.
-CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 12)
+CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 8)
 
 # Number of chunks kept ready in the HTTP pipeline (memory = N MiB/stream).
-PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 6)
+PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 3)
 
 # Maximum simultaneous Telegram GetFile requests handled by ONE
 # Telegram client across ALL users/streams using that client.
-MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 16)
+MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 12)
 
 # HARD RAM CAP: max simultaneous HTTP streams on the whole dyno.
 # Worst-case RAM ~= MAX_ACTIVE_STREAMS * (CONCURRENT_FETCHES + PREFETCH_SIZE + 1) MiB.
 # Default 32 * 10 = ~320 MiB worst case (real use is far lower: most streams
 # are not full-pipeline at once). Lower STREAM_CONCURRENCY if Heroku shows R14.
 # Extra requests now WAIT in queue (SLOT_WAIT_TIMEOUT) instead of 503.
-MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 32)
+MAX_ACTIVE_STREAMS = _env_int("MAX_ACTIVE_STREAMS", 24)
 _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 
 # Telegram clients used by ONE download stream (1 = old behaviour).
 # Chunks are spread round-robin over the least-loaded clients, each with its
 # own MTProto connection -> much faster single-file speed with many tokens.
-MAX_STREAM_CLIENTS = _env_int("STREAM_CLIENTS", 6)
+MAX_STREAM_CLIENTS = _env_int("STREAM_CLIENTS", 4)
 
 # Seconds a request waits for a free stream slot before "Server busy".
-SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 30)
+SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 45)
 
 # Max simultaneous streams per user IP. aria2/FDM open 8-16 connections per file.
-MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 38)
+MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 16)
 _IP_STREAMS: Dict[str, int] = {}
 
 # Per-request timeout. Session.send default is 15s -> false timeouts on slow
