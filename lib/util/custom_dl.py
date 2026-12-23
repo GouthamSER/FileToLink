@@ -29,14 +29,14 @@ def _env_int(name: str, default: int) -> int:
 # Number of chunks fetched in parallel by ONE HTTP stream.
 # One Telegram connection is latency bound: more requests in flight = more
 # speed. Env tunable: STREAM_CONCURRENCY.
-CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 6)
+CONCURRENT_FETCHES = _env_int("STREAM_CONCURRENCY", 12)
 
 # Number of chunks kept ready in the HTTP pipeline (memory = N MiB/stream).
-PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 3)
+PREFETCH_SIZE = _env_int("STREAM_PREFETCH", 6)
 
 # Maximum simultaneous Telegram GetFile requests handled by ONE
 # Telegram client across ALL users/streams using that client.
-MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 12)
+MAX_CLIENT_FETCHES = _env_int("CLIENT_MAX_FETCHES", 16)
 
 # HARD RAM CAP: max simultaneous HTTP streams on the whole dyno.
 # Worst-case RAM ~= MAX_ACTIVE_STREAMS * (CONCURRENT_FETCHES + PREFETCH_SIZE + 1) MiB.
@@ -49,18 +49,18 @@ _STREAM_SLOTS = asyncio.Semaphore(MAX_ACTIVE_STREAMS)
 # Telegram clients used by ONE download stream (1 = old behaviour).
 # Chunks are spread round-robin over the least-loaded clients, each with its
 # own MTProto connection -> much faster single-file speed with many tokens.
-MAX_STREAM_CLIENTS = _env_int("STREAM_CLIENTS", 3)
+MAX_STREAM_CLIENTS = _env_int("STREAM_CLIENTS", 6)
 
 # Seconds a request waits for a free stream slot before "Server busy".
-SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 60)
+SLOT_WAIT_TIMEOUT = _env_int("SLOT_WAIT_TIMEOUT", 30)
 
 # Max simultaneous streams per user IP. aria2/FDM open 8-16 connections per file.
-MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 32)
+MAX_STREAMS_PER_IP = _env_int("MAX_STREAMS_PER_IP", 38)
 _IP_STREAMS: Dict[str, int] = {}
 
 # Per-request timeout. Session.send default is 15s -> false timeouts on slow
 # links. Pyrogram's own downloader uses MEDIA_WAIT_TIMEOUT (60s).
-FETCH_TIMEOUT = getattr(Session, "MEDIA_WAIT_TIMEOUT", 60)
+FETCH_TIMEOUT = getattr(Session, "MEDIA_WAIT_TIMEOUT", 30)
 
 # How long file properties remain cached.
 CACHE_CLEAN_INTERVAL = 30 * 60
