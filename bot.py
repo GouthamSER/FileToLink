@@ -46,6 +46,7 @@ try:
 except ValueError:
     RESTART_INTERVAL = 3 * 60 * 60  # default 3 hours (env: RESTART_HOURS)
 IDLE_POLL = 15  # sec; restart waits until no stream is active
+_RESTART_REQUESTED = False  # set by auto_restart -> relaunch process after clean shutdown
 
 loop = asyncio.get_event_loop()
 
@@ -82,15 +83,14 @@ async def auto_restart():
         logging.error(f"Restart message failed: {e}")
     logging.info(f"Restarting bot after {RESTART_INTERVAL // 3600} hours")
 
-    # Previously this called os.execv(), which replaces the process image
-    # in place and completely SKIPS our SIGTERM shutdown handling below —
-    # every multi-client MTProto connection got killed uncleanly instead
-    # of properly logged out, every restart. Send our own SIGTERM instead: it
-    # runs through the exact same graceful shutdown path a platform
-    # restart uses (stop_clients, cancel in-flight streams, close the
-    # aiohttp server), then exits 0 — Heroku/Koyeb/Render's process
-    # supervisor (the `web: python bot.py` Procfile entry) restarts it
-    # automatically, same as it does on any clean exit.
+    # Graceful path: SIGTERM runs the normal shutdown (stop_clients, cancel
+    # streams, close aiohttp). The process then RE-LAUNCHES ITSELF at the very
+    # end (see __main__). Before, we only exited with code 0 and trusted the
+    # platform to restart us: Railway's default policy ("On Failure") does NOT
+    # restart a clean exit -> bot stayed DOWN for 20-30 min after every
+    # auto restart. Self re-exec works on every platform.
+    global _RESTART_REQUESTED
+    _RESTART_REQUESTED = True
     os.kill(os.getpid(), signal.SIGTERM)
 
 # ================= MAIN =================
@@ -211,3 +211,17 @@ if __name__ == "__main__":
         except Exception:
             pass
         loop.close()
+
+        # Auto-restart: shutdown is fully done, now start a fresh process
+        # in place (same PID, same env). Real platform SIGTERM never sets
+        # the flag, so deploys/stops still exit normally.
+        if _RESTART_REQUESTED:
+            logging.info("Relaunching bot process...")
+            try:
+                logging.shutdown()
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+            except OSError:
+                # exec failed -> non-zero exit so any restart policy revives us
+                os._exit(1)
