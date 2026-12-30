@@ -22,6 +22,12 @@ from plugins.error_detection import detect_error
 routes = web.RouteTableDef()
 class_cache = {}
 
+# Dead links (message deleted from LOG_CHANNEL): download managers retry them
+# every ~1s, and each try cost 2 Telegram get_messages calls + a stream slot.
+# Remember "not found" for a while and answer 404 instantly.
+_NOT_FOUND = {}  # message_id -> expiry timestamp
+_NOT_FOUND_TTL = 120
+
 
 @routes.get("/", allow_head=True)
 async def root_route_handler(request: web.Request):
@@ -132,8 +138,15 @@ async def download_handler(request: web.Request):
 
 
 async def _download_route(request: web.Request):
+    message_id = None
     try:
         message_id, secure_hash = _parse_path(request)
+
+        exp = _NOT_FOUND.get(message_id)
+        if exp:
+            if exp > time.time():
+                raise web.HTTPNotFound(text="File not found")
+            _NOT_FOUND.pop(message_id, None)
 
         return await media_streamer(
             request,
@@ -144,6 +157,10 @@ async def _download_route(request: web.Request):
     except InvalidHash as e:
         raise web.HTTPForbidden(text=e.message)
     except FIleNotFound as e:
+        if message_id is not None:
+            if len(_NOT_FOUND) > 5000:
+                _NOT_FOUND.clear()
+            _NOT_FOUND[message_id] = time.time() + _NOT_FOUND_TTL
         raise web.HTTPNotFound(text=e.message)
     except (AttributeError, BadStatusLine, ConnectionError, asyncio.CancelledError):
         return web.Response(status=499)
