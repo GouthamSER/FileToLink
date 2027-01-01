@@ -1,4 +1,4 @@
-wzgram[fast]
+wzgram==3.1.7
 aiohttp[speedups]
 python-dotenv<=0.20.0
 motor
